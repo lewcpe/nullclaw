@@ -29,6 +29,7 @@ const ObserverEvent = observability.ObserverEvent;
 const SecurityPolicy = @import("../security/policy.zig").SecurityPolicy;
 const util = @import("../util.zig");
 const verbose_mod = @import("../verbose.zig");
+const interaction_choices = @import("../interactions/choices.zig");
 
 const cache = memory_mod.cache;
 pub const dispatcher = @import("dispatcher.zig");
@@ -1784,10 +1785,34 @@ pub const Agent = struct {
         self.context_was_compacted = false;
         commands.refreshSubagentToolContext(self);
 
-        const turn_input = commands.planTurnInput(user_message);
+        var translated_user_message: ?[]const u8 = null;
+        defer if (translated_user_message) |t| self.allocator.free(t);
+
+        const msg_to_process = blk: {
+            if (std.mem.indexOf(u8, user_message, interaction_choices.ANSWER_START_TAG) != null) {
+                var i: usize = self.history.items.len;
+                while (i > 0) {
+                    i -= 1;
+                    const msg = self.history.items[i];
+                    if (msg.role == .assistant) {
+                        var parsed = interaction_choices.parseAssistantChoices(self.allocator, msg.content) catch break;
+                        defer parsed.deinit(self.allocator);
+                        if (parsed.choices) |choices| {
+                            if (interaction_choices.translateUserAnswers(self.allocator, user_message, choices.options) catch null) |translated| {
+                                translated_user_message = translated;
+                                break :blk translated;
+                            }
+                        }
+                    }
+                }
+            }
+            break :blk user_message;
+        };
+
+        const turn_input = commands.planTurnInput(msg_to_process);
         const effective_user_message = blk: {
             if (turn_input.invoke_local_handler) {
-                const slash_response = (try self.handleSlashCommand(user_message)) orelse return error.SlashCommandDispatchMismatch;
+                const slash_response = (try self.handleSlashCommand(msg_to_process)) orelse return error.SlashCommandDispatchMismatch;
                 if (turn_input.llm_user_message) |llm_user_message| {
                     // Bare /new and /reset clear session state first, then continue as a fresh LLM turn.
                     self.allocator.free(slash_response);
@@ -1795,7 +1820,7 @@ pub const Agent = struct {
                 }
                 return slash_response;
             }
-            break :blk turn_input.llm_user_message orelse user_message;
+            break :blk turn_input.llm_user_message orelse msg_to_process;
         };
 
         const turn_route_selection = self.routeSelectionForTurn(effective_user_message);
