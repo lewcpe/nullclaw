@@ -31,6 +31,7 @@ const codex_support = @import("../codex_support.zig");
 const onboard = @import("../onboard.zig");
 const streaming = @import("../streaming.zig");
 const verbose = @import("../verbose.zig");
+const interaction_choices = @import("../interactions/choices.zig");
 
 const Agent = @import("root.zig").Agent;
 const turn_persistence = @import("turn_persistence.zig");
@@ -587,7 +588,17 @@ pub fn run(allocator: std.mem.Allocator, args: []const [:0]const u8) !void {
         persistCliTurn(&agent, message, response);
 
         if (shouldPrintTurnResponse(supports_streaming, stream_ctx.emitted_text)) {
-            try w.print("{s}\n", .{response});
+            if (interaction_choices.parseAssistantChoices(allocator, response) catch null) |*parsed| {
+                defer parsed.deinit(allocator);
+                try w.print("{s}\n", .{parsed.visible_text});
+                if (parsed.choices) |choices| {
+                    for (choices.options, 1..) |opt, i| {
+                        try w.print("[{d}] {s}\n", .{ i, opt.label });
+                    }
+                }
+            } else {
+                try w.print("{s}\n", .{response});
+            }
         } else {
             try w.print("\n", .{});
         }
@@ -680,6 +691,9 @@ pub fn run(allocator: std.mem.Allocator, args: []const [:0]const u8) !void {
     var pending_line: ?[]u8 = null;
     defer if (pending_line) |line| allocator.free(line);
 
+    var pending_cli_choices: ?interaction_choices.ParsedAssistantChoices = null;
+    defer if (pending_cli_choices) |*choices| choices.deinit(allocator);
+
     while (true) {
         printPendingSubagentNotices(allocator, w, &subagent_manager, agent.memory_session_id) catch {};
 
@@ -717,6 +731,23 @@ pub fn run(allocator: std.mem.Allocator, args: []const [:0]const u8) !void {
             debounced_input.queued_next = null;
         }
 
+        if (pending_cli_choices) |*pcc| {
+            const trimmed = std.mem.trim(u8, debounced_input.current, " \t\r\n");
+            if (std.fmt.parseInt(usize, trimmed, 10) catch null) |num| {
+                if (pcc.choices) |choices| {
+                    if (num > 0 and num <= choices.options.len) {
+                        const opt = choices.options[num - 1];
+                        if (allocator.dupe(u8, opt.submit_text) catch null) |new_input| {
+                            allocator.free(debounced_input.current);
+                            debounced_input.current = new_input;
+                        }
+                    }
+                }
+            }
+            pcc.deinit(allocator);
+            pending_cli_choices = null;
+        }
+
         // Append the effective turn input after debounce coalescing.
         repl_history.append(allocator, allocator.dupe(u8, debounced_input.current) catch continue) catch {};
 
@@ -744,9 +775,35 @@ pub fn run(allocator: std.mem.Allocator, args: []const [:0]const u8) !void {
         persistCliTurn(&agent, debounced_input.current, response);
 
         if (shouldPrintTurnResponse(supports_streaming, stream_ctx.emitted_text)) {
-            try w.print("\n{s}\n\n", .{response});
+            if (interaction_choices.parseAssistantChoices(allocator, response) catch null) |parsed| {
+                pending_cli_choices = parsed;
+                try w.print("\n{s}\n\n", .{parsed.visible_text});
+                if (parsed.choices) |choices| {
+                    for (choices.options, 1..) |opt, i| {
+                        try w.print("[{d}] {s}\n", .{ i, opt.label });
+                    }
+                    try w.print("\n", .{});
+                }
+            } else {
+                try w.print("\n{s}\n\n", .{response});
+            }
         } else {
-            try w.print("\n\n", .{});
+            // Streaming mode already printed everything
+            // We should still try to parse choices from the full response so they are available
+            // but we don't print anything since streaming handles it. Wait, streaming does not handle `<nc_choices>`.
+            // Let's print choices if present even in streaming, but only the choices, not visible_text.
+            if (interaction_choices.parseAssistantChoices(allocator, response) catch null) |parsed| {
+                pending_cli_choices = parsed;
+                if (parsed.choices) |choices| {
+                    try w.print("\n", .{});
+                    for (choices.options, 1..) |opt, i| {
+                        try w.print("[{d}] {s}\n", .{ i, opt.label });
+                    }
+                    try w.print("\n", .{});
+                }
+            } else {
+                try w.print("\n\n", .{});
+            }
         }
         try w.flush();
     }

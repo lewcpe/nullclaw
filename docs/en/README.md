@@ -87,6 +87,7 @@ QV:- [Beginner's Guide](./beginners-guide.md)  ← start here if you are new to 
 - [Gateway API](./gateway-api.md)
 - [External Channel Plugins](./external-channels.md)
 - [Commands](./commands.md)
+- [Interactions](./INTERACTIONS.md)
 - [Development](./development.md)
 
 ## Ops Runbooks

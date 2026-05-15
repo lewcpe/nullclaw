@@ -1,0 +1,81 @@
+<<<<<<< SEARCH
+pub fn parseAssistantChoices(allocator: std.mem.Allocator, text: []const u8) !ParsedAssistantChoices {
+    const span = findChoicesBlock(text) orelse return .{
+        .visible_text = try allocator.dupe(u8, text),
+        .choices = null,
+    };
+
+    var visible = try stripChoicesBlock(allocator, text, span);
+    errdefer allocator.free(visible);
+
+    const json_payload = std.mem.trim(u8, text[span.content_start..span.close_start], " \t\r\n");
+    const parsed_choices = try parseChoicesDirective(allocator, json_payload);
+    if (parsed_choices == null) {
+        if (std.mem.trim(u8, visible, " \t\r\n").len == 0) {
+            allocator.free(visible);
+            visible = try allocator.dupe(u8, text);
+        }
+        return .{
+            .visible_text = visible,
+            .choices = null,
+        };
+    }
+
+    var choices = parsed_choices.?;
+    errdefer choices.deinit(allocator);
+
+    if (std.mem.trim(u8, visible, " \t\r\n").len == 0) {
+        allocator.free(visible);
+        visible = try synthesizeFallbackText(allocator, choices.options);
+    }
+
+    return .{
+        .visible_text = visible,
+        .choices = choices,
+    };
+}
+=======
+pub fn parseAssistantChoices(allocator: std.mem.Allocator, text: []const u8) !ParsedAssistantChoices {
+    var current_text = text;
+    var choices_opt: ?ChoicesDirective = null;
+    var visible_text_buf: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer visible_text_buf.deinit(allocator);
+
+    while (findChoicesBlock(current_text)) |span| {
+        const json_payload = std.mem.trim(u8, current_text[span.content_start..span.close_start], " \t\r\n");
+        if (parseChoicesDirective(allocator, json_payload) catch null) |parsed_choices| {
+            if (choices_opt == null) {
+                choices_opt = parsed_choices;
+            } else {
+                parsed_choices.deinit(allocator);
+            }
+        }
+        try visible_text_buf.appendSlice(allocator, current_text[0..span.open_start]);
+        current_text = current_text[span.close_end..];
+    }
+    try visible_text_buf.appendSlice(allocator, current_text);
+
+    var visible = try visible_text_buf.toOwnedSlice(allocator);
+    errdefer allocator.free(visible);
+
+    if (choices_opt == null) {
+        return .{
+            .visible_text = visible,
+            .choices = null,
+        };
+    }
+
+    var choices = choices_opt.?;
+    errdefer choices.deinit(allocator);
+
+    if (std.mem.trim(u8, visible, " \t\r\n").len == 0) {
+        allocator.free(visible);
+        visible = try synthesizeFallbackText(allocator, choices.options);
+    }
+
+    return .{
+        .visible_text = visible,
+        .choices = choices,
+    };
+}
+>>>>>>> REPLACE
