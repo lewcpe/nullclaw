@@ -3,6 +3,8 @@ const json_util = @import("../json_util.zig");
 
 pub const START_TAG = "<nc_choices>";
 pub const END_TAG = "</nc_choices>";
+pub const ANSWER_START_TAG = "<nc_answer>";
+pub const ANSWER_END_TAG = "</nc_answer>";
 pub const MAX_OPTIONS: usize = 12;
 pub const MIN_OPTIONS: usize = 2;
 pub const MAX_ID_LEN: usize = 24;
@@ -49,6 +51,80 @@ pub const ParsedAssistantChoices = struct {
         if (self.choices) |*choices| choices.deinit(allocator);
     }
 };
+
+fn findAnswerBlock(text: []const u8, start_pos: usize) ?ChoicesBlockSpan {
+    const open_start = std.mem.indexOfPos(u8, text, start_pos, ANSWER_START_TAG) orelse return null;
+    const content_start = open_start + ANSWER_START_TAG.len;
+    const rel_close = std.mem.indexOfPos(u8, text, content_start, ANSWER_END_TAG) orelse return null;
+    return .{
+        .open_start = open_start,
+        .content_start = content_start,
+        .close_start = rel_close,
+        .close_end = rel_close + ANSWER_END_TAG.len,
+    };
+}
+
+/// Parses the user message and replaces all `<nc_answer>{"answer_id":"id"}</nc_answer>` blocks
+/// with their corresponding `submit_text` (or `label`) from `previous_choices`.
+/// If `previous_choices` doesn't contain a choice matching the `answer_id`, the block is replaced
+/// with the `answer_id` itself as a fallback.
+/// If the JSON in `<nc_answer>` is invalid or `answer_id` is missing, the block is left unchanged.
+/// The caller owns the returned string. Returns `null` if the string was not modified.
+pub fn translateUserAnswers(allocator: std.mem.Allocator, text: []const u8, previous_choices: []const ChoiceOption) !?[]const u8 {
+    var out: ?std.ArrayListUnmanaged(u8) = null;
+    var current_pos: usize = 0;
+
+    while (findAnswerBlock(text, current_pos)) |span| {
+        if (out == null) {
+            out = .empty;
+        }
+
+        try out.?.appendSlice(allocator, text[current_pos..span.open_start]);
+
+        const json_payload = std.mem.trim(u8, text[span.content_start..span.close_start], " \t\r\n");
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, json_payload, .{}) catch {
+            // Invalid JSON, leave the block unchanged
+            try out.?.appendSlice(allocator, text[span.open_start..span.close_end]);
+            current_pos = span.close_end;
+            continue;
+        };
+        defer parsed.deinit();
+
+        var translated: ?[]const u8 = null;
+        if (parsed.value == .object) {
+            if (parsed.value.object.get("answer_id")) |answer_id_val| {
+                if (answer_id_val == .string) {
+                    const answer_id = answer_id_val.string;
+                    for (previous_choices) |choice| {
+                        if (std.mem.eql(u8, choice.id, answer_id)) {
+                            translated = choice.submit_text;
+                            break;
+                        }
+                    }
+                    if (translated == null) {
+                        translated = answer_id;
+                    }
+                }
+            }
+        }
+
+        if (translated) |t| {
+            try out.?.appendSlice(allocator, t);
+        } else {
+            // No answer_id string found, leave the block unchanged
+            try out.?.appendSlice(allocator, text[span.open_start..span.close_end]);
+        }
+
+        current_pos = span.close_end;
+    }
+
+    if (out) |*o| {
+        try o.appendSlice(allocator, text[current_pos..]);
+        return try o.toOwnedSlice(allocator);
+    }
+
+    return null;
+}
 
 fn validateRenderableOption(id: []const u8, label: []const u8, submit_text: []const u8) !void {
     if (!isValidChoiceId(id)) return error.InvalidChoices;
@@ -502,4 +578,42 @@ test "choices parse callback data rejects malformed payload" {
     try std.testing.expect(parseChoiceCallbackData("bad:tok:yes") == null);
     try std.testing.expect(parseChoiceCallbackData("nc1:tok:extra:yes") == null);
     try std.testing.expect(parseChoiceCallbackData("nc1:tok:YES") == null);
+}
+
+test "translateUserAnswers translates valid answers" {
+    const allocator = std.testing.allocator;
+    const choices = [_]ChoiceOption{
+        .{ .id = "yes", .label = "Yes", .submit_text = "Yes, please" },
+        .{ .id = "no", .label = "No", .submit_text = "No, thanks" },
+    };
+
+    const text = "Prefix <nc_answer>{\"answer_id\": \"yes\"}</nc_answer> Suffix";
+    const translated = try translateUserAnswers(allocator, text, &choices);
+    try std.testing.expect(translated != null);
+    defer allocator.free(translated.?);
+    try std.testing.expectEqualStrings("Prefix Yes, please Suffix", translated.?);
+}
+
+test "translateUserAnswers fallbacks to answer_id if no matching choice" {
+    const allocator = std.testing.allocator;
+    const choices = [_]ChoiceOption{
+        .{ .id = "yes", .label = "Yes", .submit_text = "Yes, please" },
+    };
+
+    const text = "<nc_answer>{\"answer_id\": \"unknown\"}</nc_answer>";
+    const translated = try translateUserAnswers(allocator, text, &choices);
+    try std.testing.expect(translated != null);
+    defer allocator.free(translated.?);
+    try std.testing.expectEqualStrings("unknown", translated.?);
+}
+
+test "translateUserAnswers ignores invalid json" {
+    const allocator = std.testing.allocator;
+    const choices = [_]ChoiceOption{};
+
+    const text = "<nc_answer>{\"answer_id\": \"yes\"</nc_answer>";
+    const translated = try translateUserAnswers(allocator, text, &choices);
+    try std.testing.expect(translated != null);
+    defer allocator.free(translated.?);
+    try std.testing.expectEqualStrings("<nc_answer>{\"answer_id\": \"yes\"</nc_answer>", translated.?);
 }
