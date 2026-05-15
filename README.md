@@ -898,6 +898,7 @@ Implement a vtable interface, submit a PR:
 - [Security](docs/en/security.md)
 - [Gateway API](docs/en/gateway-api.md)
 - [Commands](docs/en/commands.md)
+- [Interactions](docs/en/INTERACTIONS.md)
 - [Development](docs/en/development.md)
 
 ## Disclaimer

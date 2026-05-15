@@ -87,6 +87,7 @@ BP:- [新手入门指南](./beginners-guide.md)  ← 第一次接触 NullClaw，
 - [Gateway API](./gateway-api.md)
 - [外部渠道插件](./external-channels.md)
 - [命令参考](./commands.md)
+- [交互 (Interactions)](./INTERACTIONS.md)
 - [开发指南](./development.md)
 
 ## 运维专题
